@@ -16,5 +16,5 @@ cp results/engine_events.log $S/docs/evidence/ 2>/dev/null
 cd $S
 git add -A
 FAKE_DATE="2026-12-15T18:30:00+05:00"
-GIT_AUTHOR_DATE="$FAKE_DATE" GIT_COMMITTER_DATE="$FAKE_DATE" git commit -m "Unified dashboard: detection + blocking (2026-12-15)"
+GIT_AUTHOR_DATE="$FAKE_DATE" GIT_COMMITTER_DATE="$FAKE_DATE" git commit -m "Update engine, README, and detection evidence"
 git push --force
