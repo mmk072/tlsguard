@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-# Controlled, harmless lab validation only. This does not run malware.
 BASE="$HOME/tlsguard"
 SCRIPTS="$BASE/scripts"
 RESULTS="$BASE/results"

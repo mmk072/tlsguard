@@ -1,0 +1,9 @@
+[Unit]
+Description=TLS-GUARD automatic detection and blocking engine
+[Service]
+Environment=PATH=/opt/zeek/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/bin/bash -lc 'eval "$$(/opt/zeek/bin/zkg --user env)"; exec python3 %h/tlsguard/tlsguard_engine.py'
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=default.target
