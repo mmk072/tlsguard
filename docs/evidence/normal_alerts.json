@@ -1,0 +1,27 @@
+{
+  "scenario_label_for_evaluation_only": [
+    "normal"
+  ],
+  "endpoint_requests": 8,
+  "matched_conn_flows": 8,
+  "unmatched_endpoint_requests": 0,
+  "matched_ssl_flows": 8,
+  "processes": [
+    "tls_client.py"
+  ],
+  "pids": [
+    "7162"
+  ],
+  "destination": "192.168.10.20:8443",
+  "interval_count": 7,
+  "mean_interval_seconds": 4.044,
+  "population_stddev_seconds": 2.006,
+  "coefficient_of_variation": 0.496,
+  "unique_ja3": [],
+  "unique_ja3s": [],
+  "unique_ja4": [],
+  "unique_ja4s": [],
+  "decision": "NO_STRONG_PERIODIC_PATTERN",
+  "risk_level": "low",
+  "reason": "8 matched HTTPS requests did not meet the periodicity threshold of coefficient of variation at or below 0.15."
+}

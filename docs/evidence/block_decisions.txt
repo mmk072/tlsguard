@@ -1,0 +1,13 @@
+2026-12-15 07:38:40 blocker started (first pass only records existing cues)
+2026-12-15 07:40:42 BLOCKED 192.168.10.20 ttl=10m (lab host, CV=0.002)
+2026-12-15 07:44:15 blocker started (first pass only records existing cues)
+2026-12-15 07:44:15 watcher error: <urlopen error [Errno 111] Connection refused>
+2026-12-15 07:45:13 blocker started (first pass only records existing cues)
+2026-12-15 07:45:13 watcher error: <urlopen error [Errno 111] Connection refused>
+2026-12-15 08:21:46 watcher error: <urlopen error [Errno 111] Connection refused>
+2026-12-15 08:24:44 SKIP 192.168.10.20: dashboard auto-block is OFF
+2026-12-15 08:47:30 blocker started (acts only on cues newer than 150s)
+2026-12-15 09:34:31 BLOCKED 192.168.10.20 ttl=10m (lab host, CV=0.004)
+2026-12-15 09:54:03 blocker started (acts only on cues newer than 150s)
+2026-12-15 09:54:03 watcher error: <urlopen error [Errno 111] Connection refused>
+2026-12-15 10:03:29 BLOCKED 192.168.10.20 ttl=10m (lab host, CV=0.001)

@@ -1,0 +1,8 @@
+[Unit]
+Description=TLS-GUARD blocker (reads dashboard cues, blocks via nftables helper)
+After=tlsguard-dashboard.service
+[Service]
+ExecStart=/usr/bin/python3 %h/tlsguard/tlsguard_blocker.py
+Restart=always
+[Install]
+WantedBy=default.target

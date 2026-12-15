@@ -1,0 +1,7 @@
+[Unit]
+Description=TLS-GUARD dashboard and live Zeek monitor
+[Service]
+ExecStart=/bin/bash -lc 'eval "$$(/opt/zeek/bin/zkg --user env)"; exec python3 %h/tlsguard/scripts/TLS-GUARD_Dashboard.py --autostart'
+Restart=on-failure
+[Install]
+WantedBy=default.target

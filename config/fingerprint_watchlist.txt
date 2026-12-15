@@ -1,0 +1,1 @@
+# One JA3/JA4/JA4S value per line. A match is a REVIEW cue, not proof of malware.

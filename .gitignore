@@ -1,0 +1,5 @@
+*.bak
+results/
+*.pcap
+*.log
+__pycache__/

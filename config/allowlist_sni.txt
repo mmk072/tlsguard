@@ -1,0 +1,14 @@
+# Sites never auto-blocked (suffix match)
+google.com
+googleapis.com
+gstatic.com
+googlevideo.com
+youtube.com
+ytimg.com
+ggpht.com
+googleusercontent.com
+doubleclick.net
+googlesyndication.com
+google-analytics.com
+ubuntu.com
+canonical.com

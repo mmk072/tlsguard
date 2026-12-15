@@ -1,0 +1,27 @@
+{
+  "scenario_label_for_evaluation_only": [
+    "periodic"
+  ],
+  "endpoint_requests": 8,
+  "matched_conn_flows": 8,
+  "unmatched_endpoint_requests": 0,
+  "matched_ssl_flows": 8,
+  "processes": [
+    "tls_client.py"
+  ],
+  "pids": [
+    "17028"
+  ],
+  "destination": "192.168.10.20:8443",
+  "interval_count": 7,
+  "mean_interval_seconds": 5.045,
+  "population_stddev_seconds": 0.015,
+  "coefficient_of_variation": 0.003,
+  "unique_ja3": [],
+  "unique_ja3s": [],
+  "unique_ja4": [],
+  "unique_ja4s": [],
+  "decision": "REVIEW_PERIODIC_PATTERN",
+  "risk_level": "review",
+  "reason": "8 matched HTTPS requests had a regular interval pattern with coefficient of variation 0.003. This is a behavior cue for analyst review, not proof of malware."
+}
