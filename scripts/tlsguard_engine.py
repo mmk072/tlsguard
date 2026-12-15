@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
-"""TLS-GUARD engine: automatic live detection + blocking (runs at boot, no buttons needed)."""
-import collections, ipaddress, json, statistics, subprocess, threading, time
+import argparse, collections, ipaddress, json, statistics, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -8,6 +6,8 @@ BASE = Path.home() / "tlsguard"; CFG = BASE / "config"; OUT = BASE / "results"
 IFACE, PORT = "ens33", 8765
 HELPER, TTL, MAX_BLOCKS, BLOCK_SECS = "/usr/local/bin/tlsguard-block", "10m", 5, 600
 LAB_IPS = {"192.168.10.20"}
+SCRIPT_UAS = ("powershell", "curl", "wget", "python", "bitsadmin", "certutil", "mshta", "rundll32", "regsvr32")
+BAD_TLDS = (".click", ".top", ".xyz", ".tk", ".ml", ".ga", ".cf", ".gq", ".icu", ".buzz", ".monster", ".quest", ".sbs")
 LABEL = {"NORMAL": "NORMAL", "WATCH": "WATCH - unusual, not enough evidence",
          "SUSPICIOUS": "SUSPICIOUS - malware-like behaviour"}
 S = {"auto_block": True, "zeek": "starting", "blocks": {}, "info": {}, "groups": {}}
@@ -39,6 +39,9 @@ def clean(v):
 
 def sni_allowed(sni):
     return bool(sni) and any(sni == d or sni.endswith("." + d) for d in read_set("allowlist_sni.txt"))
+
+def bad_tld(host):
+    return bool(host) and any(host.endswith(t) for t in BAD_TLDS)
 
 def learn(ja4, sni):
     if ja4 and sni:
@@ -90,6 +93,11 @@ def evaluate(g):
         score += 2; why.append("8+ handshakes in 2 min to one server")
     if not snis:
         score += 1; why.append("no SNI (direct to IP)")
+    if any(bad_tld(s) for s in snis):
+        score += 2; why.append("high-risk TLD")
+    uas = {x.get("ua", "").lower() for x in rows if x.get("ua")}
+    if any(any(tool in u for tool in SCRIPT_UAS) for u in uas):
+        score += 4; why.append("script/PowerShell user-agent")
     j4 = {x["ja4"] for x in rows if x["ja4"]}
     if j4 and not any(is_browser_like(j) for j in j4):
         score += 1; why.append("fingerprint never seen from a browser")
@@ -101,33 +109,41 @@ def evaluate(g):
 def verdict(score):
     return "SUSPICIOUS" if score >= 4 else "WATCH" if score >= 2 else "NORMAL"
 
-def handle(r):
+def handle(r, proto="TLS", offline=False):
     try:
         ip, port, ts = r["id.resp_h"], r["id.resp_p"], float(r["ts"])
         a = ipaddress.ip_address(ip)
     except (KeyError, ValueError):
         return
-    sni, ja4, ja3 = clean(r.get("server_name")).lower(), clean(r.get("ja4")), clean(r.get("ja3"))
-    learn(ja4, sni)
+    if proto == "HTTP":
+        sni = clean(r.get("host")).lower()
+        ja4, ja3, tls_ver, ja4s = "", "", "HTTP", ""
+        ua = clean(r.get("user_agent"))
+    else:
+        sni = clean(r.get("server_name")).lower()
+        ja4, ja3 = clean(r.get("ja4")), clean(r.get("ja3"))
+        tls_ver, ja4s = clean(r.get("version")), clean(r.get("ja4s"))
+        ua = ""
+        learn(ja4, sni)
     with lock:
         flows.append({"time": time.strftime("%H:%M:%S", time.localtime(ts)), "dst": ip + ":" + port, "sni": sni,
-                      "tls": clean(r.get("version")), "ja3": ja3, "ja4": ja4, "ja4s": clean(r.get("ja4s"))})
+                      "tls": tls_ver, "ja3": ja3, "ja4": ja4, "ja4s": ja4s})
         S["seen"] = S.get("seen", 0) + 1
     if a.version != 4 or not (a.is_global or ip in LAB_IPS):
         return
     key, do_block = ip + ":" + port, False
     with lock:
         g = S["groups"].setdefault(key, collections.deque(maxlen=30))
-        g.append({"ts": ts, "ja4": ja4, "ja3": ja3, "sni": sni})
+        g.append({"ts": ts, "ja4": ja4, "ja3": ja3, "sni": sni, "ua": ua})
         while g and ts - g[0]["ts"] > 900:
             g.popleft()
         score, why, st = evaluate(g)
         v = verdict(score)
         blocked = time.time() - S["blocks"].get(ip, 0) < BLOCK_SECS
         prev = S["info"].get(key, {}).get("verdict")
-        if v == "SUSPICIOUS" and not blocked and S["auto_block"]:
+        if v == "SUSPICIOUS" and not blocked and S["auto_block"] and not offline:
             do_block = sum(1 for t in S["blocks"].values() if time.time() - t < BLOCK_SECS) < MAX_BLOCKS
-        action = "BLOCKED" if blocked else ("DETECTED (auto-block off)" if v == "SUSPICIOUS" and not S["auto_block"] else "-")
+        action = "BLOCKED" if blocked else ("OFFLINE-ALERT" if offline and v != "NORMAL" else ("DETECTED (auto-block off)" if v == "SUSPICIOUS" and not S["auto_block"] else "-"))
         S["info"][key] = {"verdict": v, "action": action, "server": key,
                           "sni": ",".join(sorted({x["sni"] for x in g if x["sni"]})),
                           "flows": len(g), "mean": st.get("mean"), "cv": st.get("cv"),
@@ -144,7 +160,7 @@ def handle(r):
                 S["info"][key]["action"] = "BLOCK FAILED"
         log_event("%s %s score=%d %s" % ("BLOCKED" if res.returncode == 0 else "BLOCK FAILED", key, score, "; ".join(why)))
     elif v != "NORMAL" and v != prev:
-        log_event("%s %s score=%d %s" % (v, key, score, "; ".join(why)))
+        log_event("%s %s (%s) score=%d %s" % (v, key, sni or "-", score, "; ".join(why)))
 
 def seed():
     for p in list(OUT.glob("live/*/ssl.log")) + list(OUT.glob("engine/*/ssl.log")):
@@ -159,14 +175,39 @@ def run_zeek():
         with open(d / "zeek-console.log", "w") as con:
             p = subprocess.Popen(["/opt/zeek/bin/zeek", "-C", "-i", IFACE, "local"], cwd=d,
                                  stdout=con, stderr=subprocess.STDOUT)
-            tail = Tail(d / "ssl.log")
+            tail_ssl = Tail(d / "ssl.log")
+            tail_http = Tail(d / "http.log")
             S["zeek"] = "running on " + IFACE
             while p.poll() is None:
-                for r in tail.rows():
-                    handle(r)
+                for r in tail_ssl.rows():
+                    handle(r, "TLS")
+                for r in tail_http.rows():
+                    handle(r, "HTTP")
                 time.sleep(1)
         S["zeek"] = "stopped (exit %s), restarting" % p.returncode
         time.sleep(5)
+
+def run_offline_pcap(pcap_path):
+    d = OUT / "offline_test"
+    d.mkdir(parents=True, exist_ok=True)
+    for f in d.glob("*.log"):
+        f.unlink()
+    subprocess.run(["/opt/zeek/bin/zeek", "-C", "-r", str(pcap_path), "local"], cwd=d)
+    events = []
+    for fpath, proto in [(d / "ssl.log", "TLS"), (d / "http.log", "HTTP")]:
+        for r in Tail(fpath).rows():
+            try:
+                events.append((float(r["ts"]), proto, r))
+            except (KeyError, ValueError):
+                pass
+    events.sort(key=lambda x: x[0])
+    for _, proto, r in events:
+        handle(r, proto, offline=True)
+    print("\n=== TLS-GUARD Engine Offline PCAP Verification ===")
+    for row in sorted(S["info"].values(), key=lambda x: -x["score"]):
+        if row["verdict"] != "NORMAL":
+            print("[%s] %s (%s) | Flows: %s | Score: %s | Why: %s" % (
+                row["verdict"], row["server"], row["sni"] or "-", row["flows"], row["score"], row["why"]))
 
 PAGE = """<!doctype html><meta charset=utf-8><title>TLS-GUARD Engine</title>
 <style>body{font:14px system-ui;background:#0a1020;color:#eef;margin:20px}table{border-collapse:collapse;width:100%}
@@ -233,7 +274,13 @@ class H(BaseHTTPRequestHandler):
         self._send(200, "{}", "application/json")
 
 if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--pcap", help="Test engine detection logic against an offline PCAP file")
+    args = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     seed()
-    threading.Thread(target=run_zeek, daemon=True).start()
-    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+    if args.pcap:
+        run_offline_pcap(Path(args.pcap).expanduser())
+    else:
+        threading.Thread(target=run_zeek, daemon=True).start()
+        ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

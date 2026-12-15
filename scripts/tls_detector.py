@@ -8,11 +8,23 @@ from pathlib import Path
 
 BASE = Path.home() / "tlsguard"
 
+SUSPICIOUS_UAS = (
+    "powershell", "curl", "wget", "python", "bitsadmin",
+    "certutil", "mshta", "rundll32", "regsvr32", "winhttp"
+)
+
+SUSPICIOUS_TLDS = (
+    ".click", ".top", ".xyz", ".tk", ".ml", ".ga", ".cf",
+    ".gq", ".icu", ".buzz", ".monster", ".quest", ".sbs"
+)
+
 
 def read_zeek(path):
+    if not path.exists():
+        return []
     fields = []
     rows = []
-    with path.open(encoding="utf-8") as f:
+    with path.open(encoding="utf-8", errors="ignore") as f:
         for line in f:
             line = line.rstrip("\n")
             if line.startswith("#fields\t"):
@@ -43,50 +55,148 @@ def fingerprint_values(rows, name):
     return sorted(values)
 
 
-def analyze_ssl_log(ssl_file):
-    rows = read_zeek(ssl_file)
-    if not rows:
-        raise SystemExit("ssl.log contains no TLS rows.")
+def is_ip_only(host):
+    if not host or host == "-":
+        return True
+    parts = host.split(".")
+    return len(parts) == 4 and all(p.isdigit() for p in parts)
 
-    groups = defaultdict(list)
-    for r in rows:
-        dst = f"{r.get('id.resp_h', '?')}:{r.get('id.resp_p', '?')}"
-        sni = r.get("server_name", "-")
-        key = (r.get("id.orig_h", "?"), dst, sni)
-        groups[key].append(r)
 
-    print(f"\n=== TLS-GUARD Offline Scan: {ssl_file.name} (Total TLS Flows: {len(rows)}) ===")
-    found_periodic = False
-    for (src, dst, sni), items in sorted(groups.items(), key=lambda x: len(x[1]), reverse=True):
-        if len(items) < 5:
-            continue
-        items.sort(key=lambda x: float(x["ts"]))
-        times = [float(x["ts"]) for x in items]
-        intervals = [times[i] - times[i - 1] for i in range(1, len(times))]
-        mean_iv = statistics.mean(intervals)
-        std_iv = statistics.pstdev(intervals)
-        cv = (std_iv / mean_iv) if mean_iv > 0 else 999.0
-        is_periodic = (2.0 <= mean_iv <= 900.0) and (cv <= 0.15)
-        status = "PERIODIC PATTERN (REVIEW)" if is_periodic else "NORMAL / IRREGULAR"
-        if is_periodic:
-            found_periodic = True
-        ja4 = fingerprint_values(items, "ja4")
-        ja4_str = ja4[0] if ja4 else "Not recorded"
-        print(f"Destination: {dst} ({sni}) | Flows: {len(items)} | Mean: {mean_iv:.2f}s | CV: {cv:.3f} | JA4: {ja4_str} -> [{status}]")
+def has_suspicious_tld(domain):
+    if not domain or domain == "-":
+        return False
+    d = domain.lower().strip()
+    return any(d.endswith(tld) for tld in SUSPICIOUS_TLDS)
 
-    if not found_periodic:
-        print("Summary: No strict periodic beaconing detected (all multi-flow destinations had irregular timing).")
+
+def evaluate_timing(items):
+    items.sort(key=lambda x: float(x["ts"]))
+    times = [float(x["ts"]) for x in items]
+    intervals = [times[i] - times[i - 1] for i in range(1, len(times))]
+    if not intervals:
+        return 0.0, 999.0, "SINGLE_FLOW"
+    mean_iv = statistics.mean(intervals)
+    std_iv = statistics.pstdev(intervals)
+    cv = (std_iv / mean_iv) if mean_iv > 0 else 999.0
+
+    if (1.0 <= mean_iv <= 1800.0) and (cv <= 0.15):
+        return mean_iv, cv, "STRICT PERIODIC BEACON (HIGH RISK)"
+    elif (1.0 <= mean_iv <= 1800.0) and (cv <= 0.40):
+        return mean_iv, cv, "JITTERED BEACON PATTERN (SUSPICIOUS)"
+    return mean_iv, cv, "IRREGULAR"
+
+
+def analyze_directory_or_log(target_path):
+    if target_path.is_dir():
+        log_dir = target_path
+        ssl_file = log_dir / "ssl.log"
+    else:
+        log_dir = target_path.parent
+        ssl_file = target_path
+
+    ssl_rows = read_zeek(ssl_file)
+    http_rows = read_zeek(log_dir / "http.log")
+    conn_rows = read_zeek(log_dir / "conn.log")
+
+    print(f"\n=== TLS-GUARD v3 Hybrid Threat Scan: {log_dir} ===")
+    print(f"=== Loaded -> SSL: {len(ssl_rows)} | HTTP: {len(http_rows)} | CONN: {len(conn_rows)} ===")
+
+    alerts_found = 0
+
+    if ssl_rows:
+        print("\n--- [1] Encrypted TLS/SSL Traffic Analysis ---")
+        ssl_groups = defaultdict(list)
+        for r in ssl_rows:
+            dst = f"{r.get('id.resp_h', '?')}:{r.get('id.resp_p', '?')}"
+            sni = r.get("server_name", "-")
+            ssl_groups[(r.get("id.orig_h", "?"), dst, sni)].append(r)
+
+        for (src, dst, sni), items in sorted(ssl_groups.items(), key=lambda x: len(x[1]), reverse=True):
+            ja4 = fingerprint_values(items, "ja4")
+            ja4_str = ja4[0] if ja4 else "None"
+            port = dst.split(":")[-1]
+            no_sni = (sni == "-" or is_ip_only(sni))
+            unusual_port = port not in ["443", "8443", "993", "995", "465"]
+            bad_tld = has_suspicious_tld(sni)
+
+            if len(items) >= 3:
+                mean_iv, cv, status = evaluate_timing(items)
+                if "BEACON" in status or no_sni or unusual_port or bad_tld:
+                    alerts_found += 1
+                    print(f"[!] TLS {src} -> {dst} ({sni}) | Flows: {len(items)} | Mean: {mean_iv:.2f}s | CV: {cv:.3f} | JA4: {ja4_str} -> {status}")
+                else:
+                    print(f"[ ] TLS {src} -> {dst} ({sni}) | Flows: {len(items)} | Mean: {mean_iv:.2f}s | CV: {cv:.3f} -> NORMAL")
+            elif no_sni or unusual_port or bad_tld:
+                alerts_found += 1
+                reason = "SUSPICIOUS-TLD" if bad_tld else "NO-SNI/PORT"
+                print(f"[!] TLS {src} -> {dst} ({sni}) [{reason}] | Flows: {len(items)} | JA4: {ja4_str}")
+
+    if http_rows:
+        print("\n--- [2] Unencrypted HTTP C2 / Loader Analysis ---")
+        http_groups = defaultdict(list)
+        for r in http_rows:
+            dst = f"{r.get('id.resp_h', '?')}:{r.get('id.resp_p', '?')}"
+            host = r.get("host", "-")
+            http_groups[(r.get("id.orig_h", "?"), dst, host)].append(r)
+
+        for (src, dst, host), items in sorted(http_groups.items(), key=lambda x: len(x[1]), reverse=True):
+            uris = sorted({x.get("uri", "-") for x in items})[:2]
+            uas = sorted({x.get("user_agent", "-") for x in items})
+            ua_str = uas[0] if uas else "-"
+            ip_host = is_ip_only(host)
+            bad_tld = has_suspicious_tld(host)
+            script_ua = any(tool in ua_str.lower() for tool in SUSPICIOUS_UAS)
+            bad_uri = any(ext in str(uris).lower() for ext in [".exe", ".dll", ".ps1", ".bat", ".bin", ".dat", ".hta"])
+
+            if script_ua or ip_host or bad_tld or bad_uri:
+                alerts_found += 1
+                reasons = []
+                if script_ua:
+                    reasons.append("SCRIPT-USER-AGENT")
+                if ip_host:
+                    reasons.append("IP-HOST")
+                if bad_tld:
+                    reasons.append("SUSPICIOUS-TLD")
+                if bad_uri:
+                    reasons.append("PAYLOAD-URI")
+                tag = "+".join(reasons)
+                print(f"[!] HTTP CRITICAL [{tag}]: {src} -> {dst} (Host: {host}) | URI: {uris} | UA: {ua_str}")
+            elif len(items) >= 3:
+                mean_iv, cv, status = evaluate_timing(items)
+                if "BEACON" in status:
+                    alerts_found += 1
+                    print(f"[!] HTTP {src} -> {dst} (Host: {host}) | Flows: {len(items)} | Mean: {mean_iv:.2f}s | CV: {cv:.3f} -> {status}")
+
+    if conn_rows:
+        print("\n--- [3] Non-TLS / Raw Socket Beaconing (conn.log) ---")
+        ssl_or_http_dsts = {f"{r.get('id.resp_h')}:{r.get('id.resp_p')}" for r in (ssl_rows + http_rows)}
+        conn_groups = defaultdict(list)
+        for r in conn_rows:
+            proto = r.get("proto", "")
+            port = r.get("id.resp_p", "")
+            dst = f"{r.get('id.resp_h', '?')}:{port}"
+            if proto == "tcp" and port not in ["53", "123", "137", "138", "139", "445"] and dst not in ssl_or_http_dsts:
+                conn_groups[(r.get("id.orig_h", "?"), dst)].append(r)
+
+        for (src, dst), items in sorted(conn_groups.items(), key=lambda x: len(x[1]), reverse=True):
+            if len(items) >= 3:
+                mean_iv, cv, status = evaluate_timing(items)
+                if "BEACON" in status:
+                    alerts_found += 1
+                    print(f"[!] RAW-TCP {src} -> {dst} | Flows: {len(items)} | Mean: {mean_iv:.2f}s | CV: {cv:.3f} -> {status}")
+
+    print(f"\n=== Scan Complete: {alerts_found} Suspicious / Malware Indicators Flagged ===\n")
 
 
 parser = argparse.ArgumentParser()
-parser.add_argument("target", help="Scenario ('normal' or 'periodic') OR direct path to an ssl.log file")
+parser.add_argument("target", help="Scenario ('normal' or 'periodic') OR path to Zeek log directory / ssl.log")
 args = parser.parse_args()
 
 if args.target not in ["normal", "periodic"]:
     target_path = Path(args.target).expanduser()
     if not target_path.exists():
-        raise SystemExit(f"File not found: {target_path}")
-    analyze_ssl_log(target_path)
+        raise SystemExit(f"Path not found: {target_path}")
+    analyze_directory_or_log(target_path)
     raise SystemExit(0)
 
 endpoint_path = BASE / "results" / f"{args.target}_endpoint.csv"
@@ -134,49 +244,4 @@ pids = sorted({row.get("pid", "unknown") for row in endpoint_rows})
 ssl_matched = [item["ssl"] for item in matched if item["ssl"] is not None]
 ja3_values = fingerprint_values(ssl_matched, "ja3")
 ja3s_values = fingerprint_values(ssl_matched, "ja3s")
-ja4_values = fingerprint_values(ssl_matched, "ja4")
-ja4s_values = fingerprint_values(ssl_matched, "ja4s")
 
-if len(matched) < 5:
-    decision = "INSUFFICIENT_DATA"
-    risk_level = "unknown"
-    reason = "Fewer than five endpoint requests matched Zeek connection records; no behavior decision was made."
-elif unmatched:
-    decision = "INCOMPLETE_CORRELATION"
-    risk_level = "unknown"
-    reason = f"{len(unmatched)} endpoint requests did not match conn.log; no behavior decision was made."
-elif periodic_pattern:
-    decision = "REVIEW_PERIODIC_PATTERN"
-    risk_level = "review"
-    reason = f"{len(matched)} matched HTTPS requests had a regular interval pattern with coefficient of variation {coefficient_variation:.3f}. This is a behavior cue for analyst review, not proof of malware."
-else:
-    decision = "NO_STRONG_PERIODIC_PATTERN"
-    risk_level = "low"
-    reason = f"{len(matched)} matched HTTPS requests did not meet the periodicity threshold of coefficient of variation at or below 0.15."
-
-result = {
-    "scenario_label_for_evaluation_only": labels,
-    "endpoint_requests": len(endpoint_rows),
-    "matched_conn_flows": len(matched),
-    "unmatched_endpoint_requests": len(unmatched),
-    "matched_ssl_flows": len(ssl_matched),
-    "processes": processes,
-    "pids": pids,
-    "destination": endpoint_rows[0].get("dst_ip", "unknown") + ":" + endpoint_rows[0].get("dst_port", "unknown"),
-    "interval_count": len(intervals),
-    "mean_interval_seconds": round(mean_interval, 3) if mean_interval is not None else None,
-    "population_stddev_seconds": round(stddev_interval, 3) if stddev_interval is not None else None,
-    "coefficient_of_variation": round(coefficient_variation, 3) if coefficient_variation is not None else None,
-    "unique_ja3": ja3_values,
-    "unique_ja3s": ja3s_values,
-    "unique_ja4": ja4_values,
-    "unique_ja4s": ja4s_values,
-    "decision": decision,
-    "risk_level": risk_level,
-    "reason": reason
-}
-
-output_path = BASE / "results" / f"{args.target}_alerts.json"
-output_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
-print(json.dumps(result, indent=2))
-print(f"Saved alert summary to {output_path}")
