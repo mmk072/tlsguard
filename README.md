@@ -23,3 +23,7 @@ Zeek is run with -C because the VM NIC uses checksum offloading.
 
 ## Files
 scripts/ (dashboard, offline detector, client, evaluation, launcher, blocker, root helper), config/ (allowlist, watchlist), systemd/ (services), docs/ (report, screenshots)
+
+## Screenshots
+![Dashboard cue](docs/screenshots/Screenshot from 2026-12-15 11-12-01.png)
+![Block proof](docs/screenshots/Screenshot from 2026-12-15 20-13-53.png)        ![Block proof](docs/screenshots/Screenshot from 2026-12-15 11-11-50.png)

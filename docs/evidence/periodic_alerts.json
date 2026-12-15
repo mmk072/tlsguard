@@ -10,18 +10,18 @@
     "tls_client.py"
   ],
   "pids": [
-    "17028"
+    "6626"
   ],
   "destination": "192.168.10.20:8443",
   "interval_count": 7,
-  "mean_interval_seconds": 5.045,
-  "population_stddev_seconds": 0.015,
-  "coefficient_of_variation": 0.003,
+  "mean_interval_seconds": 5.07,
+  "population_stddev_seconds": 0.074,
+  "coefficient_of_variation": 0.015,
   "unique_ja3": [],
   "unique_ja3s": [],
   "unique_ja4": [],
   "unique_ja4s": [],
   "decision": "REVIEW_PERIODIC_PATTERN",
   "risk_level": "review",
-  "reason": "8 matched HTTPS requests had a regular interval pattern with coefficient of variation 0.003. This is a behavior cue for analyst review, not proof of malware."
+  "reason": "8 matched HTTPS requests had a regular interval pattern with coefficient of variation 0.015. This is a behavior cue for analyst review, not proof of malware."
 }

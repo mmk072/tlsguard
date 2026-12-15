@@ -11,3 +11,12 @@
 2026-12-15 09:54:03 blocker started (acts only on cues newer than 150s)
 2026-12-15 09:54:03 watcher error: <urlopen error [Errno 111] Connection refused>
 2026-12-15 10:03:29 BLOCKED 192.168.10.20 ttl=10m (lab host, CV=0.001)
+2026-12-15 13:27:32 blocker started (acts only on cues newer than 150s)
+2026-12-15 13:27:32 watcher error: <urlopen error [Errno 111] Connection refused>
+2026-12-15 13:27:34 watcher error: <urlopen error [Errno 111] Connection refused>
+2026-12-15 13:36:46 SKIP 192.168.10.20: dashboard auto-block is OFF (tick it within 150s)
+2026-12-15 13:37:10 SKIP 192.168.10.20: dashboard auto-block is OFF (tick it within 150s)
+2026-12-15 19:07:41 blocker started (acts only on cues newer than 150s)
+2026-12-15 19:07:41 watcher error: <urlopen error [Errno 111] Connection refused>
+2026-12-15 19:07:43 watcher error: <urlopen error [Errno 111] Connection refused>
+2026-12-15 19:20:20 BLOCKED 192.168.10.20 ttl=10m (lab host, CV=0.002)

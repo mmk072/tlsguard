@@ -10,13 +10,13 @@
     "tls_client.py"
   ],
   "pids": [
-    "7162"
+    "6415"
   ],
   "destination": "192.168.10.20:8443",
   "interval_count": 7,
-  "mean_interval_seconds": 4.044,
-  "population_stddev_seconds": 2.006,
-  "coefficient_of_variation": 0.496,
+  "mean_interval_seconds": 4.048,
+  "population_stddev_seconds": 2.003,
+  "coefficient_of_variation": 0.495,
   "unique_ja3": [],
   "unique_ja3s": [],
   "unique_ja4": [],
