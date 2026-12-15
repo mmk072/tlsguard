@@ -19,6 +19,10 @@ Defensive academic prototype for encrypted-traffic (TLS) metadata monitoring and
 - `python3 scenarios/s2_chrome_impersonation.py` — Chrome TLS fingerprint spoofing test
 - `bash scenarios/s3_jitter_beacon.sh` — Jittered interval beacon test
 
+## System Architecture
+
+![System Architecture](docs/screenshots/architecture.png)
+
 ## Screenshots
 
 ### Dashboard Cue
