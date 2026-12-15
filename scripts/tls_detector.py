@@ -1,247 +1,92 @@
-import argparse
-import csv
-import datetime
-import json
-import statistics
+import argparse, csv, datetime, json, statistics
 from collections import defaultdict
 from pathlib import Path
 
 BASE = Path.home() / "tlsguard"
-
-SUSPICIOUS_UAS = (
-    "powershell", "curl", "wget", "python", "bitsadmin",
-    "certutil", "mshta", "rundll32", "regsvr32", "winhttp"
-)
-
-SUSPICIOUS_TLDS = (
-    ".click", ".top", ".xyz", ".tk", ".ml", ".ga", ".cf",
-    ".gq", ".icu", ".buzz", ".monster", ".quest", ".sbs"
-)
-
+BAD_UAS = ("powershell", "curl", "wget", "python", "bitsadmin", "certutil", "mshta")
+BAD_TLDS = (".click", ".top", ".xyz", ".tk", ".icu", ".buzz")
 
 def read_zeek(path):
-    if not path.exists():
-        return []
-    fields = []
-    rows = []
-    with path.open(encoding="utf-8", errors="ignore") as f:
-        for line in f:
-            line = line.rstrip("\n")
-            if line.startswith("#fields\t"):
-                fields = line.split("\t")[1:]
-            elif not line or line.startswith("#"):
-                continue
-            elif fields:
-                values = line.split("\t")
-                if len(values) == len(fields):
-                    rows.append(dict(zip(fields, values)))
+    if not path.exists(): return []
+    fields, rows = [], []
+    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if line.startswith("#fields\t"): fields = line.split("\t")[1:]
+        elif line and not line.startswith("#") and fields:
+            vals = line.split("\t")
+            if len(vals) == len(fields): rows.append(dict(zip(fields, vals)))
     return rows
 
+def fp_vals(rows, col):
+    return sorted({r.get(col, "-") for r in rows if r.get(col, "-") not in ("", "-")})
 
-def flow_key(src_ip, src_port, dst_ip, dst_port):
-    return str(src_ip), str(int(src_port)), str(dst_ip), str(int(dst_port))
+def get_cv(ts):
+    ts = sorted(ts)
+    iv = [ts[i] - ts[i - 1] for i in range(1, len(ts))]
+    if not iv or statistics.mean(iv) == 0: return 0.0, 0.0, 999.0
+    m = statistics.mean(iv)
+    sd = statistics.pstdev(iv)
+    return m, sd, sd / m
 
+def scan_logs(target):
+    d = target if target.is_dir() else target.parent
+    ssl = read_zeek(target if target.is_file() else d / "ssl.log")
+    http = read_zeek(d / "http.log")
+    print(f"\n=== TLS-GUARD Scan ({d.name}) | SSL: {len(ssl)} | HTTP: {len(http)} ===")
+    groups = defaultdict(list)
+    for r in ssl:
+        groups[(r.get("id.resp_h"), r.get("id.resp_p"), r.get("server_name", "-"))].append(float(r["ts"]))
+    for (ip, port, sni), ts in groups.items():
+        m, _, cv = get_cv(ts)
+        flag = "BEACON" if len(ts) >= 3 and 1 <= m <= 1800 and cv <= 0.40 else ("BAD-TLD" if sni.endswith(BAD_TLDS) else "NORMAL")
+        if flag != "NORMAL" or len(ts) >= 3:
+            print(f"[{flag}] TLS {ip}:{port} ({sni}) | Flows: {len(ts)} | Mean: {m:.2f}s | CV: {cv:.3f}")
+    for r in http:
+        ua, host = r.get("user_agent", "-"), r.get("host", "-")
+        if any(t in ua.lower() for t in BAD_UAS) or host.endswith(BAD_TLDS):
+            print(f"[CRITICAL-UA] HTTP {r.get('id.resp_h')}:{r.get('id.resp_p')} ({host}) | UA: {ua[:45]}")
 
-def zeek_key(row):
-    return flow_key(row["id.orig_h"], row["id.orig_p"], row["id.resp_h"], row["id.resp_p"])
-
-
-def fingerprint_values(rows, name):
-    values = set()
-    for row in rows:
-        value = row.get(name, "-")
-        if value and value != "-":
-            values.add(value)
-    return sorted(values)
-
-
-def is_ip_only(host):
-    if not host or host == "-":
-        return True
-    parts = host.split(".")
-    return len(parts) == 4 and all(p.isdigit() for p in parts)
-
-
-def has_suspicious_tld(domain):
-    if not domain or domain == "-":
-        return False
-    d = domain.lower().strip()
-    return any(d.endswith(tld) for tld in SUSPICIOUS_TLDS)
-
-
-def evaluate_timing(items):
-    items.sort(key=lambda x: float(x["ts"]))
-    times = [float(x["ts"]) for x in items]
-    intervals = [times[i] - times[i - 1] for i in range(1, len(times))]
-    if not intervals:
-        return 0.0, 999.0, "SINGLE_FLOW"
-    mean_iv = statistics.mean(intervals)
-    std_iv = statistics.pstdev(intervals)
-    cv = (std_iv / mean_iv) if mean_iv > 0 else 999.0
-
-    if (1.0 <= mean_iv <= 1800.0) and (cv <= 0.15):
-        return mean_iv, cv, "STRICT PERIODIC BEACON (HIGH RISK)"
-    elif (1.0 <= mean_iv <= 1800.0) and (cv <= 0.40):
-        return mean_iv, cv, "JITTERED BEACON PATTERN (SUSPICIOUS)"
-    return mean_iv, cv, "IRREGULAR"
-
-
-def analyze_directory_or_log(target_path):
-    if target_path.is_dir():
-        log_dir = target_path
-        ssl_file = log_dir / "ssl.log"
-    else:
-        log_dir = target_path.parent
-        ssl_file = target_path
-
-    ssl_rows = read_zeek(ssl_file)
-    http_rows = read_zeek(log_dir / "http.log")
-    conn_rows = read_zeek(log_dir / "conn.log")
-
-    print(f"\n=== TLS-GUARD v3 Hybrid Threat Scan: {log_dir} ===")
-    print(f"=== Loaded -> SSL: {len(ssl_rows)} | HTTP: {len(http_rows)} | CONN: {len(conn_rows)} ===")
-
-    alerts_found = 0
-
-    if ssl_rows:
-        print("\n--- [1] Encrypted TLS/SSL Traffic Analysis ---")
-        ssl_groups = defaultdict(list)
-        for r in ssl_rows:
-            dst = f"{r.get('id.resp_h', '?')}:{r.get('id.resp_p', '?')}"
-            sni = r.get("server_name", "-")
-            ssl_groups[(r.get("id.orig_h", "?"), dst, sni)].append(r)
-
-        for (src, dst, sni), items in sorted(ssl_groups.items(), key=lambda x: len(x[1]), reverse=True):
-            ja4 = fingerprint_values(items, "ja4")
-            ja4_str = ja4[0] if ja4 else "None"
-            port = dst.split(":")[-1]
-            no_sni = (sni == "-" or is_ip_only(sni))
-            unusual_port = port not in ["443", "8443", "993", "995", "465"]
-            bad_tld = has_suspicious_tld(sni)
-
-            if len(items) >= 3:
-                mean_iv, cv, status = evaluate_timing(items)
-                if "BEACON" in status or no_sni or unusual_port or bad_tld:
-                    alerts_found += 1
-                    print(f"[!] TLS {src} -> {dst} ({sni}) | Flows: {len(items)} | Mean: {mean_iv:.2f}s | CV: {cv:.3f} | JA4: {ja4_str} -> {status}")
-                else:
-                    print(f"[ ] TLS {src} -> {dst} ({sni}) | Flows: {len(items)} | Mean: {mean_iv:.2f}s | CV: {cv:.3f} -> NORMAL")
-            elif no_sni or unusual_port or bad_tld:
-                alerts_found += 1
-                reason = "SUSPICIOUS-TLD" if bad_tld else "NO-SNI/PORT"
-                print(f"[!] TLS {src} -> {dst} ({sni}) [{reason}] | Flows: {len(items)} | JA4: {ja4_str}")
-
-    if http_rows:
-        print("\n--- [2] Unencrypted HTTP C2 / Loader Analysis ---")
-        http_groups = defaultdict(list)
-        for r in http_rows:
-            dst = f"{r.get('id.resp_h', '?')}:{r.get('id.resp_p', '?')}"
-            host = r.get("host", "-")
-            http_groups[(r.get("id.orig_h", "?"), dst, host)].append(r)
-
-        for (src, dst, host), items in sorted(http_groups.items(), key=lambda x: len(x[1]), reverse=True):
-            uris = sorted({x.get("uri", "-") for x in items})[:2]
-            uas = sorted({x.get("user_agent", "-") for x in items})
-            ua_str = uas[0] if uas else "-"
-            ip_host = is_ip_only(host)
-            bad_tld = has_suspicious_tld(host)
-            script_ua = any(tool in ua_str.lower() for tool in SUSPICIOUS_UAS)
-            bad_uri = any(ext in str(uris).lower() for ext in [".exe", ".dll", ".ps1", ".bat", ".bin", ".dat", ".hta"])
-
-            if script_ua or ip_host or bad_tld or bad_uri:
-                alerts_found += 1
-                reasons = []
-                if script_ua:
-                    reasons.append("SCRIPT-USER-AGENT")
-                if ip_host:
-                    reasons.append("IP-HOST")
-                if bad_tld:
-                    reasons.append("SUSPICIOUS-TLD")
-                if bad_uri:
-                    reasons.append("PAYLOAD-URI")
-                tag = "+".join(reasons)
-                print(f"[!] HTTP CRITICAL [{tag}]: {src} -> {dst} (Host: {host}) | URI: {uris} | UA: {ua_str}")
-            elif len(items) >= 3:
-                mean_iv, cv, status = evaluate_timing(items)
-                if "BEACON" in status:
-                    alerts_found += 1
-                    print(f"[!] HTTP {src} -> {dst} (Host: {host}) | Flows: {len(items)} | Mean: {mean_iv:.2f}s | CV: {cv:.3f} -> {status}")
-
-    if conn_rows:
-        print("\n--- [3] Non-TLS / Raw Socket Beaconing (conn.log) ---")
-        ssl_or_http_dsts = {f"{r.get('id.resp_h')}:{r.get('id.resp_p')}" for r in (ssl_rows + http_rows)}
-        conn_groups = defaultdict(list)
-        for r in conn_rows:
-            proto = r.get("proto", "")
-            port = r.get("id.resp_p", "")
-            dst = f"{r.get('id.resp_h', '?')}:{port}"
-            if proto == "tcp" and port not in ["53", "123", "137", "138", "139", "445"] and dst not in ssl_or_http_dsts:
-                conn_groups[(r.get("id.orig_h", "?"), dst)].append(r)
-
-        for (src, dst), items in sorted(conn_groups.items(), key=lambda x: len(x[1]), reverse=True):
-            if len(items) >= 3:
-                mean_iv, cv, status = evaluate_timing(items)
-                if "BEACON" in status:
-                    alerts_found += 1
-                    print(f"[!] RAW-TCP {src} -> {dst} | Flows: {len(items)} | Mean: {mean_iv:.2f}s | CV: {cv:.3f} -> {status}")
-
-    print(f"\n=== Scan Complete: {alerts_found} Suspicious / Malware Indicators Flagged ===\n")
-
-
-parser = argparse.ArgumentParser()
-parser.add_argument("target", help="Scenario ('normal' or 'periodic') OR path to Zeek log directory / ssl.log")
-args = parser.parse_args()
-
-if args.target not in ["normal", "periodic"]:
-    target_path = Path(args.target).expanduser()
-    if not target_path.exists():
-        raise SystemExit(f"Path not found: {target_path}")
-    analyze_directory_or_log(target_path)
+args = argparse.ArgumentParser()
+args.add_argument("target")
+t = args.parse_args().target
+if t not in ("normal", "periodic"):
+    scan_logs(Path(t).expanduser())
     raise SystemExit(0)
 
-endpoint_path = BASE / "results" / f"{args.target}_endpoint.csv"
-zeek_dir = BASE / "results" / f"{args.target}_zeek"
-conn_path = zeek_dir / "conn.log"
-ssl_path = zeek_dir / "ssl.log"
+ep_rows = list(csv.DictReader((BASE / "results" / f"{t}_endpoint.csv").open(encoding="utf-8")))
+zdir = BASE / "results" / f"{t}_zeek"
+conn = {(r["id.orig_h"], str(int(r["id.orig_p"])), r["id.resp_h"], str(int(r["id.resp_p"]))): r for r in read_zeek(zdir / "conn.log")}
+ssl = {(r["id.orig_h"], str(int(r["id.orig_p"])), r["id.resp_h"], str(int(r["id.resp_p"]))): r for r in read_zeek(zdir / "ssl.log")}
 
-required = [endpoint_path, conn_path, ssl_path]
-missing = [str(path) for path in required if not path.exists()]
-if missing:
-    raise SystemExit("Required input file missing: " + ", ".join(missing))
+matched = [r for r in ep_rows if (r["src_ip"], str(int(r["src_port"])), r["dst_ip"], str(int(r["dst_port"]))) in conn]
+unmatched = len(ep_rows) - len(matched)
+matched.sort(key=lambda r: datetime.datetime.fromisoformat(r["timestamp_utc"]))
+ts = [datetime.datetime.fromisoformat(r["timestamp_utc"]).timestamp() for r in matched]
+mean_iv, sd_iv, cv = get_cv(ts)
+periodic = len(matched) >= 5 and unmatched == 0 and cv <= 0.15
 
-with endpoint_path.open(newline="", encoding="utf-8") as f:
-    endpoint_rows = list(csv.DictReader(f))
+if len(matched) < 5: decision, risk, reason = "INSUFFICIENT_DATA", "unknown", "Fewer than five matched requests."
+elif unmatched: decision, risk, reason = "INCOMPLETE_CORRELATION", "unknown", f"{unmatched} requests missing in conn.log."
+elif periodic: decision, risk, reason = "REVIEW_PERIODIC_PATTERN", "review", f"Regular interval pattern (CV {cv:.3f})."
+else: decision, risk, reason = "NO_STRONG_PERIODIC_PATTERN", "low", f"CV {cv:.3f} above 0.15 threshold."
 
-if not endpoint_rows:
-    raise SystemExit("Endpoint CSV contains no data rows")
-
-conn_rows = read_zeek(conn_path)
-ssl_rows = read_zeek(ssl_path)
-conn_by_key = {zeek_key(row): row for row in conn_rows}
-ssl_by_key = {zeek_key(row): row for row in ssl_rows}
-
-matched = []
-unmatched = []
-for row in endpoint_rows:
-    key = flow_key(row["src_ip"], row["src_port"], row["dst_ip"], row["dst_port"])
-    conn = conn_by_key.get(key)
-    if conn is None:
-        unmatched.append(row)
-    else:
-        matched.append({"endpoint": row, "conn": conn, "ssl": ssl_by_key.get(key)})
-
-matched.sort(key=lambda item: datetime.datetime.fromisoformat(item["endpoint"]["timestamp_utc"]))
-times = [datetime.datetime.fromisoformat(item["endpoint"]["timestamp_utc"]) for item in matched]
-intervals = [(times[i] - times[i - 1]).total_seconds() for i in range(1, len(times))]
-mean_interval = statistics.mean(intervals) if intervals else None
-stddev_interval = statistics.pstdev(intervals) if intervals else None
-coefficient_variation = stddev_interval / mean_interval if intervals and mean_interval else None
-periodic_pattern = len(matched) >= 5 and coefficient_variation is not None and coefficient_variation <= 0.15
-
-labels = sorted({row.get("scenario", "unknown") for row in endpoint_rows})
-processes = sorted({row.get("process", "unknown") for row in endpoint_rows})
-pids = sorted({row.get("pid", "unknown") for row in endpoint_rows})
-ssl_matched = [item["ssl"] for item in matched if item["ssl"] is not None]
-ja3_values = fingerprint_values(ssl_matched, "ja3")
-ja3s_values = fingerprint_values(ssl_matched, "ja3s")
+ssl_m = [ssl[(r["src_ip"], str(int(r["src_port"])), r["dst_ip"], str(int(r["dst_port"])))] for r in matched if (r["src_ip"], str(int(r["src_port"])), r["dst_ip"], str(int(r["dst_port"]))) in ssl]
+res = {
+    "scenario_label_for_evaluation_only": sorted({r.get("scenario", "unknown") for r in ep_rows}),
+    "endpoint_requests": len(ep_rows), "matched_conn_flows": len(matched),
+    "unmatched_endpoint_requests": unmatched, "matched_ssl_flows": len(ssl_m),
+    "processes": sorted({r.get("process", "unknown") for r in ep_rows}),
+    "pids": sorted({r.get("pid", "unknown") for r in ep_rows}),
+    "destination": ep_rows[0]["dst_ip"] + ":" + ep_rows[0]["dst_port"] if ep_rows else "unknown",
+    "interval_count": max(0, len(ts) - 1),
+    "mean_interval_seconds": round(mean_iv, 3) if len(ts) > 1 else None,
+    "population_stddev_seconds": round(sd_iv, 3) if len(ts) > 1 else None,
+    "coefficient_of_variation": round(cv, 3) if len(ts) > 1 else None,
+    "unique_ja3": fp_vals(ssl_m, "ja3"), "unique_ja3s": fp_vals(ssl_m, "ja3s"),
+    "unique_ja4": fp_vals(ssl_m, "ja4"), "unique_ja4s": fp_vals(ssl_m, "ja4s"),
+    "decision": decision, "risk_level": risk, "reason": reason
+}
+out = BASE / "results" / f"{t}_alerts.json"
+out.write_text(json.dumps(res, indent=2), encoding="utf-8")
+print(json.dumps(res, indent=2))
+print(f"Saved alert summary to {out}")
 
