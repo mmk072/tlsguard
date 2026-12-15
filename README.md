@@ -25,7 +25,7 @@ Defensive academic prototype for encrypted-traffic (TLS) metadata monitoring and
 ![Dashboard cue](docs/screenshots/Screenshot%20from%202026-12-15%2011-12-01.png)
 
 ### Block Proof 1
-![Block proof 1](docs/screenshots/Screenshot%20from%202026-12-16%2021-10-40.png)
+![Block proof 1](docs/screenshots/Screenshot%20from%202026-12-15%2020-13-53.png)
 
 ### Block Proof 2
-![Block proof 2](docs/screenshots/Screenshot%20from%202026-12-15%2011-11-50.png)
+![Block proof 2](docs/screenshots/Screenshot%20from%202026-12-16%2021-10-40.png)
