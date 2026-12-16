@@ -20,3 +20,11 @@
 2026-12-15 19:07:41 watcher error: <urlopen error [Errno 111] Connection refused>
 2026-12-15 19:07:43 watcher error: <urlopen error [Errno 111] Connection refused>
 2026-12-15 19:20:20 BLOCKED 192.168.10.20 ttl=10m (lab host, CV=0.002)
+2026-12-16 09:19:36 blocker started (acts only on cues newer than 150s)
+2026-12-16 09:19:36 watcher error: <urlopen error [Errno 111] Connection refused>
+2026-12-16 09:29:01 blocker started (acts only on cues newer than 150s)
+2026-12-16 09:29:01 watcher error: <urlopen error [Errno 111] Connection refused>
+2026-12-16 09:29:03 watcher error: <urlopen error [Errno 111] Connection refused>
+2026-12-16 19:13:20 blocker started (acts only on cues newer than 150s)
+2026-12-16 19:13:20 watcher error: <urlopen error [Errno 111] Connection refused>
+2026-12-16 19:13:22 watcher error: <urlopen error [Errno 111] Connection refused>
