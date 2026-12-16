@@ -3,6 +3,7 @@ import csv
 import datetime
 import json
 import statistics
+from collections import defaultdict
 from pathlib import Path
 
 BASE = Path.home() / "tlsguard"
@@ -42,12 +43,54 @@ def fingerprint_values(rows, name):
     return sorted(values)
 
 
+def analyze_ssl_log(ssl_file):
+    rows = read_zeek(ssl_file)
+    if not rows:
+        raise SystemExit("ssl.log contains no TLS rows.")
+
+    groups = defaultdict(list)
+    for r in rows:
+        dst = f"{r.get('id.resp_h', '?')}:{r.get('id.resp_p', '?')}"
+        sni = r.get("server_name", "-")
+        key = (r.get("id.orig_h", "?"), dst, sni)
+        groups[key].append(r)
+
+    print(f"\n=== TLS-GUARD Offline Scan: {ssl_file.name} (Total TLS Flows: {len(rows)}) ===")
+    found_periodic = False
+    for (src, dst, sni), items in sorted(groups.items(), key=lambda x: len(x[1]), reverse=True):
+        if len(items) < 5:
+            continue
+        items.sort(key=lambda x: float(x["ts"]))
+        times = [float(x["ts"]) for x in items]
+        intervals = [times[i] - times[i - 1] for i in range(1, len(times))]
+        mean_iv = statistics.mean(intervals)
+        std_iv = statistics.pstdev(intervals)
+        cv = (std_iv / mean_iv) if mean_iv > 0 else 999.0
+        is_periodic = (2.0 <= mean_iv <= 900.0) and (cv <= 0.15)
+        status = "PERIODIC PATTERN (REVIEW)" if is_periodic else "NORMAL / IRREGULAR"
+        if is_periodic:
+            found_periodic = True
+        ja4 = fingerprint_values(items, "ja4")
+        ja4_str = ja4[0] if ja4 else "Not recorded"
+        print(f"Destination: {dst} ({sni}) | Flows: {len(items)} | Mean: {mean_iv:.2f}s | CV: {cv:.3f} | JA4: {ja4_str} -> [{status}]")
+
+    if not found_periodic:
+        print("Summary: No strict periodic beaconing detected (all multi-flow destinations had irregular timing).")
+
+
 parser = argparse.ArgumentParser()
-parser.add_argument("scenario", choices=["normal", "periodic"])
+parser.add_argument("target", help="Scenario ('normal' or 'periodic') OR direct path to an ssl.log file")
 args = parser.parse_args()
 
-endpoint_path = BASE / "results" / f"{args.scenario}_endpoint.csv"
-zeek_dir = BASE / "results" / f"{args.scenario}_zeek"
+if args.target not in ["normal", "periodic"]:
+    target_path = Path(args.target).expanduser()
+    if not target_path.exists():
+        raise SystemExit(f"File not found: {target_path}")
+    analyze_ssl_log(target_path)
+    raise SystemExit(0)
+
+endpoint_path = BASE / "results" / f"{args.target}_endpoint.csv"
+zeek_dir = BASE / "results" / f"{args.target}_zeek"
 conn_path = zeek_dir / "conn.log"
 ssl_path = zeek_dir / "ssl.log"
 
@@ -133,8 +176,7 @@ result = {
     "reason": reason
 }
 
-output_path = BASE / "results" / f"{args.scenario}_alerts.json"
+output_path = BASE / "results" / f"{args.target}_alerts.json"
 output_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
 print(json.dumps(result, indent=2))
 print(f"Saved alert summary to {output_path}")
-
